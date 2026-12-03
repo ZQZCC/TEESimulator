@@ -334,6 +334,34 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
         if (target != keystoreService || reply == null || InterceptorUtils.hasException(reply))
             return TransactionResult.SkipTransaction
 
+        if (code == UPDATE_SUBCOMPONENT_TRANSACTION) {
+            if (resultCode != 0) return TransactionResult.SkipTransaction
+            data.enforceInterface(IKeystoreService.DESCRIPTOR)
+            val descriptor =
+                data.readTypedObject(KeyDescriptor.CREATOR)
+                    ?: return TransactionResult.SkipTransaction
+            val keyId =
+                when (descriptor.domain) {
+                    Domain.APP -> descriptor.alias?.let { KeyIdentifier(callingUid, it) }
+                    Domain.KEY_ID ->
+                        KeyMintSecurityLevelInterceptor.teeResponses.entries
+                            .firstOrNull {
+                                it.key.uid == callingUid &&
+                                    it.value.metadata?.key?.nspace == descriptor.nspace
+                            }
+                            ?.key
+                    else -> null
+                } ?: return TransactionResult.SkipTransaction
+            val publicCert = data.createByteArray()
+            val certificateChain = data.createByteArray()
+            KeyMintSecurityLevelInterceptor.patchedChains.remove(keyId)
+            KeyMintSecurityLevelInterceptor.teeResponses[keyId]?.metadata?.apply {
+                certificate = publicCert
+                this.certificateChain = certificateChain
+            }
+            return TransactionResult.SkipTransaction
+        }
+
         if (code == LIST_ENTRIES_TRANSACTION || code == LIST_ENTRIES_BATCHED_TRANSACTION) {
             logTransaction(txId, "post-${transactionNames[code]!!}", callingUid, callingPid)
 
@@ -513,20 +541,9 @@ object Keystore2Interceptor : AbstractKeystoreInterceptor() {
         val generatedKeyInfo =
             KeyMintSecurityLevelInterceptor.findGeneratedKeyByKeyId(callingUid, descriptor?.nspace)
         if (generatedKeyInfo == null) {
-            when (descriptor?.domain) {
-                Domain.KEY_ID ->
-                    KeyMintSecurityLevelInterceptor.evictTeeResponseByKeyId(
-                        callingUid,
-                        descriptor.nspace,
-                    )
-                Domain.APP ->
-                    descriptor.alias?.let {
-                        KeyMintSecurityLevelInterceptor.evictTeeResponse(
-                            KeyIdentifier(callingUid, it)
-                        )
-                    }
-            }
-            return TransactionResult.ContinueAndSkipPost
+            return if (descriptor?.domain == Domain.APP || descriptor?.domain == Domain.KEY_ID)
+                TransactionResult.Continue
+            else TransactionResult.ContinueAndSkipPost
         }
 
         return updateSubcomponentMetadata(

@@ -2,6 +2,7 @@ package org.matrix.TEESimulator.pki
 
 import java.security.KeyPair
 import java.security.cert.Certificate
+import java.security.cert.X509Certificate
 
 /**
  * A data class representing a complete cryptographic identity used for signing attestations.
@@ -17,4 +18,9 @@ import java.security.cert.Certificate
  *   ordered from the intermediate certificate down to the root. `certificates[0]` is the issuer
  *   certificate for any new leaf signed by this KeyBox's private key.
  */
-data class KeyBox(val keyPair: KeyPair, val certificates: List<Certificate>)
+data class KeyBox(val keyPair: KeyPair, val certificates: List<Certificate>) {
+    val isStrongBox =
+        certificates.any {
+            (it as X509Certificate).subjectX500Principal.name.contains("StrongBox", ignoreCase = true)
+        }
+}

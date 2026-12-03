@@ -90,7 +90,7 @@ object CertificateGenerator {
             )
 
         return runCatching {
-                val keybox = getKeyboxForAlgorithm(uid, params.algorithm)
+                val keybox = getKeyboxForAlgorithm(uid, params.algorithm, securityLevel)
 
                 // Determine the signing key and issuer. If an attestKey is provided, use it.
                 // Otherwise, fall back to the root key from the keybox.
@@ -155,7 +155,7 @@ object CertificateGenerator {
     fun getIssuerFromKeybox(keybox: KeyBox): ByteArray =
         (keybox.certificates[0] as X509Certificate).subjectX500Principal.encoded
 
-    private fun getKeyboxForAlgorithm(uid: Int, algorithm: Int): KeyBox {
+    private fun getKeyboxForAlgorithm(uid: Int, algorithm: Int, securityLevel: Int): KeyBox {
         val keyboxFile = ConfigurationManager.getKeyboxFileForUid(uid)
         val algorithmName =
             when (algorithm) {
@@ -163,7 +163,7 @@ object CertificateGenerator {
                 Algorithm.RSA -> "RSA"
                 else -> throw IllegalArgumentException("Unsupported algorithm ID: $algorithm")
             }
-        return KeyBoxManager.getAttestationKey(keyboxFile, algorithmName)
+        return KeyBoxManager.getAttestationKey(keyboxFile, algorithmName, securityLevel)
             ?: throw Exception("Could not load keybox for UID $uid and algorithm $algorithmName")
     }
 

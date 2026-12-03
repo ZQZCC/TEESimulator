@@ -34,11 +34,15 @@ object AttestationPatcher {
         return runCatching {
                 val originalLeaf = originalChain[0] as X509Certificate
 
-                // No attestation extension means there is nothing to patch.
-                val patchedKeyDescription =
-                    patchAttestation(originalLeaf, uid) ?: return originalChain
-
-                val keybox = getKeyboxForUidAndAlgorithm(uid, originalLeaf.sigAlgName)
+                val extnValue = originalLeaf.getExtensionValue(ATTESTATION_OID) ?: return originalChain
+                // Strip the OCTET STRING and KeyDescription SEQUENCE once for patching and selection.
+                val fields = DerReader.children(DerReader.readOne(extnValue).inner().value)
+                val securityLevel =
+                    fields[AttestationConstants.KEY_DESCRIPTION_ATTESTATION_SECURITY_LEVEL_INDEX]
+                        .positiveInt()
+                        .toInt()
+                val keybox = getKeyboxForUidAndAlgorithm(uid, originalLeaf.sigAlgName, securityLevel)
+                val patchedKeyDescription = patchAttestation(fields, uid)
                 val patchedLeaf = rebuildLeaf(originalLeaf, patchedKeyDescription, keybox)
 
                 val newChain = listOf(patchedLeaf) + keybox.certificates
@@ -54,16 +58,10 @@ object AttestationPatcher {
     }
 
     /**
-     * Reads the original attestation extension, replaces the RootOfTrust and simulated hardware
-     * properties, and returns the new `KeyDescription` DER. Returns null when the leaf has no
-     * attestation extension.
+     * Replaces the RootOfTrust and simulated hardware properties in the parsed attestation fields
+     * and returns the new `KeyDescription` DER.
      */
-    private fun patchAttestation(leaf: X509Certificate, uid: Int): ByteArray? {
-        val extnValue = leaf.getExtensionValue(ATTESTATION_OID) ?: return null
-        // getExtensionValue returns the extnValue OCTET STRING wrapping the KeyDescription SEQUENCE;
-        // strip the octet string, then the sequence, to reach its fields.
-        val fields = DerReader.children(DerReader.readOne(extnValue).inner().value)
-
+    private fun patchAttestation(fields: List<DerTlv>, uid: Int): ByteArray {
         // A well-formed KeyDescription has softwareEnforced at index 6 and teeEnforced at 7. Some
         // certificates ship them swapped; detect that via where the RootOfTrust lives.
         val field6 = fields[AttestationConstants.KEY_DESCRIPTION_SOFTWARE_ENFORCED_INDEX]
@@ -162,7 +160,7 @@ object AttestationPatcher {
      * Retrieves the signing KeyBox for a UID, choosing the key type from the original certificate's
      * signature algorithm (which may be a full name like "SHA256withRSA" or a bare key type).
      */
-    private fun getKeyboxForUidAndAlgorithm(uid: Int, algorithm: String): KeyBox {
+    private fun getKeyboxForUidAndAlgorithm(uid: Int, algorithm: String, securityLevel: Int): KeyBox {
         val keyboxFile = ConfigurationManager.getKeyboxFileForUid(uid)
         val keyType =
             when {
@@ -170,7 +168,7 @@ object AttestationPatcher {
                 algorithm.contains("EC", ignoreCase = true) -> KeyProperties.KEY_ALGORITHM_EC
                 else -> algorithm
             }
-        return KeyBoxManager.getAttestationKey(keyboxFile, keyType)
+        return KeyBoxManager.getAttestationKey(keyboxFile, keyType, securityLevel)
             ?: throw IllegalArgumentException(
                 "No keybox found for UID $uid and algorithm '$keyType' (derived from input '$algorithm') in file $keyboxFile"
             )

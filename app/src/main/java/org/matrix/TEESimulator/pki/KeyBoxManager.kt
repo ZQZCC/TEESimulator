@@ -33,9 +33,8 @@ object KeyBoxManager {
 
     // The in-memory cache.
     // Key: The file name of the key store (e.g., "keybox.xml").
-    // Value: A map of all keys found in that file, keyed by their algorithm name (e.g., "EC",
-    // "RSA").
-    private val keyStoreCache = ConcurrentHashMap<String, Map<String, KeyBox>>()
+    // Value: All keys for each algorithm, preserving TEE and StrongBox entries in file order.
+    private val keyStoreCache = ConcurrentHashMap<String, Map<String, List<KeyBox>>>()
 
     /**
      * Retrieves a specific attestation key (KeyPair and Certificate Chain) for a given algorithm
@@ -48,7 +47,11 @@ object KeyBoxManager {
      * @return The requested [KeyBox], or `null` if the file doesn't exist or doesn't contain a key
      *   for the specified algorithm.
      */
-    fun getAttestationKey(keyStoreFileName: String, algorithm: String): KeyBox? {
+    fun getAttestationKey(
+        keyStoreFileName: String,
+        algorithm: String,
+        securityLevel: Int,
+    ): KeyBox? {
         // Atomically get the parsed key map for the file from the cache.
         // If it's not in the cache, the `getOrPut` block is executed to parse and store it.
         val keyMap =
@@ -56,7 +59,10 @@ object KeyBoxManager {
         SystemLogger.verbose(
             "Fetching attestation key in $keyStoreFileName with $algorithm algorithm."
         )
-        return keyMap[algorithm]
+        val keys = keyMap[algorithm] ?: return null
+        val strongBox = securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        // Keep the existing last-key fallback for files with only one kind of attestation key.
+        return keys.lastOrNull { it.isStrongBox == strongBox } ?: keys.lastOrNull()
     }
 
     /**
@@ -85,7 +91,7 @@ object KeyBoxManager {
      * @param fileName The name of the XML file to parse.
      * @return A map of all successfully parsed keys from the file, keyed by algorithm.
      */
-    private fun parseKeyStoreFile(fileName: String): Map<String, KeyBox> {
+    private fun parseKeyStoreFile(fileName: String): Map<String, List<KeyBox>> {
         val filePath = File(CONFIG_PATH, fileName)
         SystemLogger.info("Parsing new key store file: ${filePath.absolutePath}")
 
@@ -110,8 +116,8 @@ object KeyBoxManager {
      * @param xmlContent The raw XML string.
      * @return A map of algorithm names to their corresponding [KeyBox] objects.
      */
-    private fun parseKeysFromXml(xmlContent: String): Map<String, KeyBox> {
-        val foundKeys = mutableMapOf<String, KeyBox>()
+    private fun parseKeysFromXml(xmlContent: String): Map<String, List<KeyBox>> {
+        val foundKeys = mutableMapOf<String, MutableList<KeyBox>>()
         val parser =
             XmlPullParserFactory.newInstance().newPullParser().apply {
                 setInput(StringReader(xmlContent))
@@ -216,10 +222,11 @@ object KeyBoxManager {
 
                                         if (foundKeys.containsKey(derivedAlgorithm)) {
                                             SystemLogger.warning(
-                                                "Duplicate key found for algorithm '$derivedAlgorithm'. The later one in the file will be used."
+                                                "Multiple keys found for algorithm '$derivedAlgorithm'; selecting by security level."
                                             )
                                         }
-                                        foundKeys[derivedAlgorithm] = KeyBox(keyPair, certificates)
+                                        foundKeys.getOrPut(derivedAlgorithm) { mutableListOf() }
+                                            .add(KeyBox(keyPair, certificates))
                                     }
                                 }
                                 .onFailure {
